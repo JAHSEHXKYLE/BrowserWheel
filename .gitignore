@@ -1,0 +1,9 @@
+# Build outputs & temporary files
+dist/
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.tmp
+SelfTest.exe
