@@ -21,9 +21,11 @@ namespace BrowserWheel
             TestDefaultConfigAndPersistence();
             TestImeIndependentKeyMatching();
             TestRadialGeometry();
+            TestRoundedSectorPaths();
             TestCommandForwardingAndCliParsing();
             List<BrowserInfo> detected = TestBrowserDetectionAndIcons();
-            TestRadialMenuRenderSnapshot(detected, args.Length > 0 ? args[0] : string.Empty);
+            TestIconScalingZeroWobble(detected);
+            TestRadialMenuRenderSnapshot(detected, args.Length > 0 ? args[0] : string.Empty, args.Length > 1 ? args[1] : string.Empty);
 
             for (int i = 0; i < detected.Count; i++)
             {
@@ -133,6 +135,95 @@ namespace BrowserWheel
             Assert(allSixOk, "Radial.N6.CenterAnglesRoundTrip", "One or more N=6 sector centers failed");
         }
 
+        private static void TestRoundedSectorPaths()
+        {
+            int[] counts = new int[] { 1, 2, 3, 4, 6, 10 };
+            bool allValid = true;
+            for (int c = 0; c < counts.Length; c++)
+            {
+                int n = counts[c];
+                double sweep = RadialGeometry.GetSweepDegrees(n);
+                for (int i = 0; i < n; i++)
+                {
+                    double start = RadialGeometry.GetSectorStartDegrees(i, n);
+                    using (System.Drawing.Drawing2D.GraphicsPath path = RadialGeometry.CreateRoundedSectorPath(
+                        200.0f, 200.0f, 52.0f, 140.0f, (float)start, (float)sweep, 8.5f, 15.0f))
+                    {
+                        RectangleF bounds = path.GetBounds();
+                        if (path.PointCount < 4 || bounds.Width < 10.0f || bounds.Height < 10.0f ||
+                            float.IsNaN(bounds.X) || float.IsNaN(bounds.Y))
+                        {
+                            allValid = false;
+                        }
+                    }
+                }
+            }
+            Assert(allValid, "Radial.RoundedSectorPathsValidAllCounts", "Invalid rounded path geometry");
+        }
+
+        private static void TestIconScalingZeroWobble(List<BrowserInfo> detected)
+        {
+            Bitmap srcIcon = (detected.Count > 0 && detected[0].IconBitmap != null)
+                ? detected[0].IconBitmap
+                : AppIconFactory.CreateFallbackBrowserBitmap("Chrome", 128);
+
+            SubpixelIconSprite sprite = new SubpixelIconSprite(srcIcon, 12);
+            double baseMeanX = 0.0;
+            double baseMeanY = 0.0;
+            double maxDriftX = 0.0;
+            double maxDriftY = 0.0;
+
+            for (int step = 0; step <= 20; step++)
+            {
+                double anim = step / 20.0;
+                double size = 44.0 * (1.0 + 0.48 * anim);
+                using (Bitmap frame = new Bitmap(160, 160, PixelFormat.Format32bppPArgb))
+                {
+                    using (Graphics fg = Graphics.FromImage(frame))
+                    {
+                        fg.Clear(Color.Transparent);
+                    }
+                    sprite.BlitCentered(frame, 80.35, 80.65, size);
+
+                    double sumW = 0.0;
+                    double sumX = 0.0;
+                    double sumY = 0.0;
+                    for (int y = 0; y < frame.Height; y++)
+                    {
+                        for (int x = 0; x < frame.Width; x++)
+                        {
+                            byte a = frame.GetPixel(x, y).A;
+                            if (a > 0)
+                            {
+                                sumW += a;
+                                sumX += (x + 0.5) * a;
+                                sumY += (y + 0.5) * a;
+                            }
+                        }
+                    }
+
+                    double mx = sumX / sumW;
+                    double my = sumY / sumW;
+                    if (step == 0)
+                    {
+                        baseMeanX = mx;
+                        baseMeanY = my;
+                    }
+                    else
+                    {
+                        double dx = Math.Abs(mx - baseMeanX);
+                        double dy = Math.Abs(my - baseMeanY);
+                        if (dx > maxDriftX) maxDriftX = dx;
+                        if (dy > maxDriftY) maxDriftY = dy;
+                    }
+                }
+            }
+
+            Console.WriteLine(string.Format("Subpixel icon scale centroid drift across 21 frames: maxDriftX={0:F4}px, maxDriftY={1:F4}px", maxDriftX, maxDriftY));
+            Assert(maxDriftX < 0.05 && maxDriftY < 0.05, "Anim.IconEnlargeZeroWobble",
+                string.Format("Drift too high: dx={0:F4}, dy={1:F4}", maxDriftX, maxDriftY));
+        }
+
         private static void TestCommandForwardingAndCliParsing()
         {
             string exe;
@@ -231,14 +322,14 @@ namespace BrowserWheel
             return list;
         }
 
-        private static void TestRadialMenuRenderSnapshot(List<BrowserInfo> detected, string snapshotPath)
+        private static void TestRadialMenuRenderSnapshot(List<BrowserInfo> detected, string snapshotPath, string snapshotTwoPath)
         {
             if (string.IsNullOrEmpty(snapshotPath))
             {
                 return;
             }
 
-            // Build a 4-browser preview list (real Chrome & Edge + 2 fallback sample browsers so we see multi-sector layout)
+            // Build a 4-browser preview list (real Chrome & Edge + 2 clean sample browsers)
             List<BrowserInfo> preview = new List<BrowserInfo>();
             for (int i = 0; i < detected.Count; i++)
             {
@@ -255,7 +346,7 @@ namespace BrowserWheel
                     mock.Id = "mock-" + i;
                     mock.Name = extraNames[i];
                     mock.ShortName = BrowserDetector.MakeShortName(extraNames[i]);
-                    mock.IconBitmap = AppIconFactory.CreateFallbackBrowserBitmap(extraNames[i], 128);
+                    mock.IconBitmap = AppIconFactory.CreateFallbackBrowserBitmap(mock.ShortName, 128);
                     synthetic.Add(mock);
                     preview.Add(mock);
                 }
@@ -263,47 +354,16 @@ namespace BrowserWheel
 
             try
             {
-                using (RadialMenuForm form = new RadialMenuForm())
+                RenderSnapshotForList(preview, snapshotPath, 0, preview.Count > 1 ? preview[1].Id : string.Empty);
+                Assert(File.Exists(snapshotPath), "Render.RadialWheelPreviewSaved", snapshotPath);
+
+                if (!string.IsNullOrEmpty(snapshotTwoPath) && detected.Count >= 2)
                 {
-                    Type t = typeof(RadialMenuForm);
-                    BindingFlags bf = BindingFlags.Instance | BindingFlags.NonPublic;
-
-                    t.GetField("_browsers", bf).SetValue(form, preview);
-                    t.GetField("_activeBrowserId", bf).SetValue(form, preview.Count > 1 ? preview[1].Id : string.Empty);
-                    t.GetField("_dpiScale", bf).SetValue(form, 1.25f);
-                    t.GetMethod("ComputeGeometry", bf).Invoke(form, new object[] { preview.Count, 1.25f });
-
-                    int canvasSize = (int)t.GetField("_canvasSize", bf).GetValue(form);
-                    t.GetMethod("EnsureBackBuffer", bf).Invoke(form, new object[] { canvasSize });
-
-                    float[] anims = new float[preview.Count];
-                    anims[0] = 1.0f; // Fully enlarged sector 0!
-                    t.GetField("_hoverAnim", bf).SetValue(form, anims);
-                    t.GetField("_hoveredIndex", bf).SetValue(form, 0);
-                    t.GetField("_openProgress", bf).SetValue(form, 1.0f);
-                    t.GetField("_hasPointerDirection", bf).SetValue(form, true);
-                    t.GetField("_pointerAngleDeg", bf).SetValue(form, RadialGeometry.GetSectorCenterDegrees(0, preview.Count));
-
-                    t.GetMethod("RenderAndPresent", bf).Invoke(form, null);
-                    Bitmap buf = (Bitmap)t.GetField("_backBuffer", bf).GetValue(form);
-
-                    // Composite on a subtle mid-gray grid background so transparency & shadow are visible in preview
-                    using (Bitmap composed = new Bitmap(buf.Width + 60, buf.Height + 60, PixelFormat.Format32bppArgb))
-                    using (Graphics g = Graphics.FromImage(composed))
-                    {
-                        g.Clear(Color.FromArgb(255, 232, 236, 242));
-                        using (Pen gridPen = new Pen(Color.FromArgb(255, 214, 220, 230), 1))
-                        {
-                            for (int x = 0; x < composed.Width; x += 24) g.DrawLine(gridPen, x, 0, x, composed.Height);
-                            for (int y = 0; y < composed.Height; y += 24) g.DrawLine(gridPen, 0, y, composed.Width, y);
-                        }
-                        g.DrawImage(buf, 30, 30);
-                        string dir = Path.GetDirectoryName(snapshotPath);
-                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
-                        composed.Save(snapshotPath, ImageFormat.Png);
-                    }
-
-                    Assert(File.Exists(snapshotPath), "Render.RadialWheelPreviewSaved", snapshotPath);
+                    List<BrowserInfo> twoList = new List<BrowserInfo>();
+                    twoList.Add(detected[0]);
+                    twoList.Add(detected[1]);
+                    RenderSnapshotForList(twoList, snapshotTwoPath, 0, twoList[1].Id);
+                    Assert(File.Exists(snapshotTwoPath), "Render.TwoBrowserPreviewSaved", snapshotTwoPath);
                 }
             }
             finally
@@ -311,6 +371,85 @@ namespace BrowserWheel
                 for (int i = 0; i < synthetic.Count; i++)
                 {
                     synthetic[i].Dispose();
+                }
+            }
+        }
+
+        private static void RenderSnapshotForList(List<BrowserInfo> list, string outputPath, int hoverIdx, string activeId)
+        {
+            using (RadialMenuForm form = new RadialMenuForm())
+            {
+                Type t = typeof(RadialMenuForm);
+                BindingFlags bf = BindingFlags.Instance | BindingFlags.NonPublic;
+
+                t.GetField("_browsers", bf).SetValue(form, list);
+                t.GetMethod("RebuildPaddedIconCache", bf).Invoke(form, null);
+                t.GetField("_activeBrowserId", bf).SetValue(form, activeId);
+                t.GetField("_dpiScale", bf).SetValue(form, 1.25f);
+                t.GetMethod("ComputeGeometry", bf).Invoke(form, new object[] { list.Count, 1.25f });
+
+                int canvasSize = (int)t.GetField("_canvasSize", bf).GetValue(form);
+                t.GetMethod("EnsureBackBuffer", bf).Invoke(form, new object[] { canvasSize });
+
+                // Build a realistic modern desktop wallpaper backdrop to demonstrate true frosted glass blur
+                int padBg = 36;
+                using (Bitmap desktop = new Bitmap(canvasSize + padBg * 2, canvasSize + padBg * 2, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics dg = Graphics.FromImage(desktop))
+                    {
+                        dg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        using (System.Drawing.Drawing2D.LinearGradientBrush bg = new System.Drawing.Drawing2D.LinearGradientBrush(
+                            new Point(0, 0),
+                            new Point(desktop.Width, desktop.Height),
+                            Color.FromArgb(255, 206, 224, 246),
+                            Color.FromArgb(255, 232, 214, 240)))
+                        {
+                            dg.FillRectangle(bg, 0, 0, desktop.Width, desktop.Height);
+                        }
+                        // Colorful translucent geometric blobs + crisp grid so blur vs clear gaps show clearly
+                        using (SolidBrush blob1 = new SolidBrush(Color.FromArgb(145, 96, 165, 250)))
+                        using (SolidBrush blob2 = new SolidBrush(Color.FromArgb(130, 167, 139, 250)))
+                        using (SolidBrush blob3 = new SolidBrush(Color.FromArgb(125, 52, 211, 153)))
+                        {
+                            dg.FillEllipse(blob1, -30, -20, 260, 260);
+                            dg.FillEllipse(blob2, desktop.Width - 240, 40, 260, 260);
+                            dg.FillEllipse(blob3, 80, desktop.Height - 210, 250, 220);
+                        }
+                        using (Pen gridPen = new Pen(Color.FromArgb(48, 255, 255, 255), 1))
+                        {
+                            for (int x = 0; x < desktop.Width; x += 28) dg.DrawLine(gridPen, x, 0, x, desktop.Height);
+                            for (int y = 0; y < desktop.Height; y += 28) dg.DrawLine(gridPen, 0, y, desktop.Width, y);
+                        }
+                    }
+
+                    // Crop exact underlying desktop slice and feed into FrostedGlassBackdrop
+                    using (Bitmap rawSlice = desktop.Clone(new Rectangle(padBg, padBg, canvasSize, canvasSize), PixelFormat.Format32bppArgb))
+                    using (Bitmap blurred = FrostedGlassBackdrop.CreateBlurredCopy(rawSlice, 1.25f))
+                    {
+                        t.GetField("_blurredBackdrop", bf).SetValue(form, blurred);
+
+                        float[] anims = new float[list.Count];
+                        anims[hoverIdx] = 1.0f;
+                        t.GetField("_hoverAnim", bf).SetValue(form, anims);
+                        t.GetField("_hoveredIndex", bf).SetValue(form, hoverIdx);
+                        t.GetField("_openProgress", bf).SetValue(form, 1.0f);
+                        t.GetField("_hasPointerDirection", bf).SetValue(form, true);
+                        t.GetField("_pointerAngleDeg", bf).SetValue(form, RadialGeometry.GetSectorCenterDegrees(hoverIdx, list.Count));
+
+                        t.GetMethod("RenderAndPresent", bf).Invoke(form, null);
+                        Bitmap buf = (Bitmap)t.GetField("_backBuffer", bf).GetValue(form);
+
+                        using (Graphics cg = Graphics.FromImage(desktop))
+                        {
+                            cg.DrawImage(buf, padBg, padBg);
+                        }
+
+                        string dir = Path.GetDirectoryName(outputPath);
+                        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                        desktop.Save(outputPath, ImageFormat.Png);
+
+                        t.GetField("_blurredBackdrop", bf).SetValue(form, null);
+                    }
                 }
             }
         }

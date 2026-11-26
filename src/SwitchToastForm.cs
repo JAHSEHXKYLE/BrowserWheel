@@ -8,7 +8,7 @@ using System.Windows.Forms;
 namespace BrowserWheel
 {
     /// <summary>
-    /// Sleek non-activating per-pixel alpha HUD pill confirming the newly switched default browser.
+    /// Sleek non-activating light-gray frosted glass HUD pill confirming the newly switched default browser.
     /// </summary>
     public sealed class SwitchToastForm : Form
     {
@@ -92,7 +92,7 @@ namespace BrowserWheel
             int padY = (int)Math.Round(12.0f * scale);
             int iconSize = (int)Math.Round(30.0f * scale);
             int gap = (int)Math.Round(12.0f * scale);
-            int shadowMargin = (int)Math.Round(10.0f * scale);
+            int shadowMargin = (int)Math.Round(12.0f * scale);
 
             int width;
             int height;
@@ -108,87 +108,120 @@ namespace BrowserWheel
                 height = padY * 2 + (int)Math.Ceiling(s1.Height + s2.Height + 2 * scale) + shadowMargin * 2;
             }
 
+            // Place smoothly at bottom-center of the current monitor's work area
+            _posX = work.Left + (work.Right - work.Left - width) / 2;
+            _posY = work.Bottom - height - (int)(36 * scale);
+
+            // Capture live blurred background behind toast for matching frosted glass appearance
+            Bitmap backdrop = FrostedGlassBackdrop.CaptureBlurredRegion(_posX, _posY, width, height, scale);
+
             if (_canvas != null)
             {
                 _canvas.Dispose();
             }
             _canvas = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
 
-            using (Graphics g = Graphics.FromImage(_canvas))
+            try
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                g.Clear(Color.Transparent);
-
-                RectangleF card = new RectangleF(
-                    shadowMargin,
-                    shadowMargin,
-                    width - shadowMargin * 2,
-                    height - shadowMargin * 2);
-                float radius = Math.Min(card.Height * 0.45f, 16.0f * scale);
-
-                // Soft shadow
-                for (int i = 3; i >= 1; i--)
+                using (Graphics g = Graphics.FromImage(_canvas))
                 {
-                    RectangleF sr = new RectangleF(card.X - i * 1.5f, card.Y + i * 2.0f, card.Width + i * 3.0f, card.Height + i * 2.0f);
-                    using (GraphicsPath sp = CreateRoundedRect(sr, radius + i))
-                    using (SolidBrush sb = new SolidBrush(Color.FromArgb(28 - i * 6, 0, 0, 0)))
-                    {
-                        g.FillPath(sb, sp);
-                    }
-                }
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    g.Clear(Color.Transparent);
 
-                // Dark glass pill body
-                using (GraphicsPath cp = CreateRoundedRect(card, radius))
-                {
-                    using (LinearGradientBrush bg = new LinearGradientBrush(
-                        new PointF(card.Left, card.Top),
-                        new PointF(card.Right, card.Bottom),
-                        Color.FromArgb(242, 24, 30, 44),
-                        Color.FromArgb(246, 16, 20, 30)))
+                    RectangleF card = new RectangleF(
+                        shadowMargin,
+                        shadowMargin,
+                        width - shadowMargin * 2,
+                        height - shadowMargin * 2);
+                    float radius = Math.Min(card.Height * 0.45f, 16.0f * scale);
+
+                    // Soft elevation shadow
+                    for (int i = 5; i >= 1; i--)
                     {
-                        g.FillPath(bg, cp);
+                        RectangleF sr = new RectangleF(card.X - i * 1.2f, card.Y + i * 1.8f, card.Width + i * 2.4f, card.Height + i * 1.4f);
+                        using (GraphicsPath sp = CreateRoundedRect(sr, radius + i))
+                        using (SolidBrush sb = new SolidBrush(Color.FromArgb(16 - i * 2, 15, 23, 42)))
+                        {
+                            g.FillPath(sb, sp);
+                        }
                     }
 
-                    Color borderCol = isSystemTakeoverActive
-                        ? Color.FromArgb(140, 52, 211, 153)
-                        : Color.FromArgb(150, 251, 191, 36);
-                    using (Pen bp = new Pen(borderCol, 1.3f * scale))
+                    // Light-gray frosted glass pill body
+                    using (GraphicsPath cp = CreateRoundedRect(card, radius))
                     {
-                        g.DrawPath(bp, cp);
+                        GraphicsState clipState = g.Save();
+                        try
+                        {
+                            g.SetClip(cp, CombineMode.Replace);
+                            if (backdrop != null)
+                            {
+                                g.DrawImage(backdrop, 0, 0, width, height);
+                            }
+
+                            using (LinearGradientBrush bg = new LinearGradientBrush(
+                                new PointF(card.Left, card.Top),
+                                new PointF(card.Right, card.Bottom),
+                                Color.FromArgb(228, 246, 248, 252),
+                                Color.FromArgb(218, 224, 229, 238)))
+                            {
+                                g.FillPath(bg, cp);
+                            }
+                        }
+                        finally
+                        {
+                            g.Restore(clipState);
+                        }
+
+                        using (Pen whiteRim = new Pen(Color.FromArgb(215, 255, 255, 255), 2.0f * scale))
+                        {
+                            g.DrawPath(whiteRim, cp);
+                        }
+
+                        Color borderCol = isSystemTakeoverActive
+                            ? Color.FromArgb(145, 16, 185, 129)
+                            : Color.FromArgb(165, 217, 119, 6);
+                        using (Pen bp = new Pen(borderCol, 1.25f * scale))
+                        {
+                            g.DrawPath(bp, cp);
+                        }
+                    }
+
+                    // Browser icon
+                    float iconX = card.Left + padX;
+                    float iconY = card.Top + (card.Height - iconSize) * 0.5f;
+                    if (browser.IconBitmap != null)
+                    {
+                        g.DrawImage(browser.IconBitmap, new RectangleF(iconX, iconY, iconSize, iconSize));
+                    }
+
+                    // Text
+                    float textX = iconX + iconSize + gap;
+                    float textW = card.Right - padX - textX;
+                    using (Font f1 = new Font("Microsoft YaHei UI", 12.5f * scale, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Font f2 = new Font("Microsoft YaHei UI", 10.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (SolidBrush b1 = new SolidBrush(Color.FromArgb(250, 24, 32, 48)))
+                    using (SolidBrush b2 = new SolidBrush(isSystemTakeoverActive
+                        ? Color.FromArgb(235, 5, 150, 105)
+                        : Color.FromArgb(235, 180, 83, 9)))
+                    using (StringFormat sf = new StringFormat())
+                    {
+                        sf.Trimming = StringTrimming.EllipsisCharacter;
+                        sf.FormatFlags = StringFormatFlags.NoWrap;
+                        g.DrawString(primary, f1, b1, new RectangleF(textX, card.Top + padY - 1 * scale, textW, 20 * scale), sf);
+                        g.DrawString(secondary, f2, b2, new RectangleF(textX, card.Top + padY + 18 * scale, textW, 18 * scale), sf);
                     }
                 }
-
-                // Browser icon
-                float iconX = card.Left + padX;
-                float iconY = card.Top + (card.Height - iconSize) * 0.5f;
-                if (browser.IconBitmap != null)
+            }
+            finally
+            {
+                if (backdrop != null)
                 {
-                    g.DrawImage(browser.IconBitmap, new RectangleF(iconX, iconY, iconSize, iconSize));
-                }
-
-                // Text
-                float textX = iconX + iconSize + gap;
-                float textW = card.Right - padX - textX;
-                using (Font f1 = new Font("Microsoft YaHei UI", 12.5f * scale, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Font f2 = new Font("Microsoft YaHei UI", 10.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (SolidBrush b1 = new SolidBrush(Color.FromArgb(250, 248, 250, 255)))
-                using (SolidBrush b2 = new SolidBrush(isSystemTakeoverActive
-                    ? Color.FromArgb(215, 134, 239, 172)
-                    : Color.FromArgb(230, 253, 224, 71)))
-                using (StringFormat sf = new StringFormat())
-                {
-                    sf.Trimming = StringTrimming.EllipsisCharacter;
-                    sf.FormatFlags = StringFormatFlags.NoWrap;
-                    g.DrawString(primary, f1, b1, new RectangleF(textX, card.Top + padY - 1 * scale, textW, 20 * scale), sf);
-                    g.DrawString(secondary, f2, b2, new RectangleF(textX, card.Top + padY + 18 * scale, textW, 18 * scale), sf);
+                    backdrop.Dispose();
                 }
             }
 
-            // Place smoothly at bottom-center of the current monitor's work area
-            _posX = work.Left + (work.Right - work.Left - width) / 2;
-            _posY = work.Bottom - height - (int)(36 * scale);
             _elapsedMs = 0;
 
             Present(255);

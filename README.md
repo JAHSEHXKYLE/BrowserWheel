@@ -39,10 +39,10 @@
    - 采用 Win32 底层键盘钩子 (`WH_KEYBOARD_LL`) 直接捕获左上角物理按键扫描码 (`ScanCode 0x29`) 与 `VK_OEM_3`，在输入法拦截之前触发。
    - 无论当前处于微软拼音、搜狗输入法、微信输入法、小狼毫 (Rime) 等中文状态还是英文键盘，均可稳定呼出，自动吞掉多余字符（不会打出 `` ` `` 或 `·`），并自动屏蔽松开 `Alt` 时误激活前台窗口菜单栏的问题。
 
-2. **60 FPS 丝滑环形菜单与图标动态放大**
+2. **100 Hz 丝滑浅灰毛玻璃圆角环形菜单与零抖动放大**
    - 基于 Win32 Per-Pixel Alpha 分层窗口 (`UpdateLayeredWindow`) 与 `PerMonitorV2` 多屏高分屏 DPI 适配，呼出时不抢夺当前应用焦点。
-   - 菜单以鼠标指针为中心弹出，支持任意数量浏览器的均匀扇区排布（2 个浏览器时左右分区、3 个及以上自正上方顺时针均分）。
-   - 鼠标移入任意扇区角度（即使划出外圈远距离甩动）时，目标浏览器图标平滑放大至 **1.56×**、扇区外弧高亮，中心圆盘实时显示浏览器名称；松开快捷键即完成切换。
+   - **独立圆角扇区 + 真背景毛玻璃**：每个浏览器选择块均采用 G1 相切连续的四圆角扇区与等宽透明间隙，呼出瞬间抓取菜单下方实时屏幕画面进行多遍高斯近似模糊，叠加浅灰色亚克力光泽与玻璃高光描边。
+   - **亚像素三线性零摇晃缩放**：采用自研 Mipmap 三线性亚像素光栅缩放 + `Stopwatch` 帧间隔阻尼插值（彻底消除 Windows GDI+ 缩放时的水平像素量化抖动，质心偏移 `< 0.01 px`），鼠标移入任意扇区角度时图标以几何中心平滑放大至 **1.48×**，松开快捷键即完成切换。
 
 3. **全面自动识别 Windows 已安装浏览器**
    - 综合扫描 `HKCU`、`HKLM`（64 位与 32 位 `WOW6432Node`）的 `StartMenuInternet`、`RegisteredApplications` 及常见安装路径，支持 Chrome、Edge、Firefox、Brave、Opera、Opera GX、Vivaldi、Arc、Zen、Floorp、LibreWolf、Waterfox、Tor、360 浏览器、QQ 浏览器、夸克浏览器、Yandex 等。
@@ -90,7 +90,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 | 操作 | 效果 |
 | --- | --- |
 | **按住 `Alt + \``** | 在鼠标指针周围呼出环形浏览器菜单（中/英文输入法均可） |
-| **移动鼠标至某扇区角度** | 该扇区外弧高亮，对应浏览器图标平滑放大至 `1.56×`，中心显示名称 |
+| **移动鼠标至某扇区角度** | 该圆角毛玻璃卡片高亮浮起，对应浏览器图标无摇晃居中放大至 `1.48×`，中心显示名称 |
 | **松开快捷键** | 立即将当前高亮浏览器设为全局默认浏览器 |
 | **按住 `Alt` 轻点 `` ` `` 后移动再松开 `Alt`** | 同样支持类 `Alt + Tab` 的单手保持操作方式 |
 | **左键单击某扇区** | 立即确认并切换至该浏览器 |
@@ -131,14 +131,14 @@ Windows 11 默认应用对 `HTTP` 和 `HTTPS` 分别记录关联（`UserChoice` 
 # 1. 编译正式单文件程序（生成 resources\app.ico 与 dist\BrowserWheel.exe）
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 2. 编译并运行全部自动化单元测试（共 44 项）
+# 2. 编译并运行全部自动化单元测试（共 47 项）
 $Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $Src = Get-ChildItem .\src -Filter "*.cs" | ForEach-Object { $_.FullName }
 & $Csc /nologo /target:exe /utf8output /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /out:.\SelfTest.exe /main:BrowserWheel.SelfTestRunner @Src .\tests\SelfTest.cs
 .\SelfTest.exe
 ```
 
-测试涵盖：默认开机自启配置持久化、中文输入法 `VK_PROCESSKEY` 物理扫描码判定、2/3/4/6 浏览器扇区角度命中、Chrome/Edge/Firefox 的 `http://` 与 `https://` 命令行转发模板、`HTTP + HTTPS` 双向接管状态校验、本机已安装浏览器扫描与 128×128 图标提取，以及环形菜单渲染校验。
+测试涵盖：默认开机自启配置持久化、中文输入法 `VK_PROCESSKEY` 物理扫描码判定、2/3/4/6 浏览器扇区角度命中、四圆角环形路径几何校验、21 帧图标放大亚像素质心零摇晃校验 (`< 0.05 px`)、Chrome/Edge/Firefox 的 `http://` 与 `https://` 命令行转发模板、`HTTP + HTTPS` 双向接管状态校验、本机已安装浏览器扫描与 128×128 图标提取，以及毛玻璃环形菜单渲染校验。
 
 ---
 

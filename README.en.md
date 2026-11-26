@@ -39,10 +39,10 @@
    - Uses a Win32 low-level keyboard hook (`WH_KEYBOARD_LL`) that reads the physical hardware scan code (`0x29`) alongside `VK_OEM_3` before IME processing.
    - Works reliably regardless of whether your keyboard is in English or Chinese IME mode (Microsoft Pinyin, Sogou, WeType, Rime, etc.), swallows stray keystrokes (never types `` ` `` or `·` into active apps), and suppresses Windows' Alt menu-bar focus activation on release.
 
-2. **60 FPS Radial Wheel Overlay with Dynamic Icon Enlargement**
+2. **100 Hz Light-Gray Frosted Glass Rounded Wheel with Zero-Wobble Scaling**
    - Rendered via Win32 Per-Pixel Alpha layered windows (`UpdateLayeredWindow`) with full `PerMonitorV2` multi-monitor High-DPI scaling and zero focus stealing (`WS_EX_NOACTIVATE`).
-   - Centers directly around the mouse cursor and evenly divides sectors for any number of installed browsers (left/right split for 2 browsers; clockwise from 12 o'clock for 3+).
-   - Moving the cursor toward any sector angle (even flicking well past the outer ring) smoothly scales that browser's icon up to **1.56×**, illuminates the outer arc, and displays its name in the center hub. Release the hotkey to switch immediately.
+   - **Rounded Frosted Acrylic Sectors**: Every browser block uses G1-tangent-continuous rounded corners with uniform parallel transparent gaps. Upon opening, BrowserWheel captures the live desktop pixels directly underneath and runs a fast multi-pass Gaussian-like blur clipped per sector, layered with a light-gray acrylic tint and specular glass rims.
+   - **Sub-Pixel Trilinear Mipmap Icon Scaling**: Custom premultiplied-alpha trilinear mipmap blitter + `Stopwatch` delta-time damped easing eliminates GDI+ horizontal scanline quantization wobble (`< 0.01 px` centroid drift across enlargement). Icons scale smoothly from their exact geometric center up to **1.48×** on hover; release the hotkey to switch immediately.
 
 3. **Automatic Discovery of All Installed Windows Browsers**
    - Scans `HKCU`, `HKLM` (both 64-bit and 32-bit `WOW6432Node`) under `StartMenuInternet`, `RegisteredApplications`, and common installation paths — automatically recognizing Chrome, Edge, Firefox, Brave, Opera, Opera GX, Vivaldi, Arc, Zen, Floorp, LibreWolf, Waterfox, Tor, 360, QQ Browser, Quark, Yandex, and more.
@@ -90,7 +90,7 @@ The standalone binary will be built at `dist\BrowserWheel.exe`.
 | Action | Result |
 | --- | --- |
 | **Hold `Alt + \``** | Summons the radial browser wheel around the cursor (any IME) |
-| **Move mouse toward a browser sector** | Highlights the sector, smoothly enlarges the icon (`1.56×`), shows name in center |
+| **Move mouse toward a browser sector** | Illuminates the rounded frosted card, smoothly enlarges the icon (`1.48×`, zero wobble), shows name in center |
 | **Release hotkey** | Immediately sets the highlighted browser as the global default |
 | **Hold `Alt`, tap `` ` ``, move mouse, release `Alt`** | Also works seamlessly like `Alt + Tab` single-hand selection |
 | **Left-click a browser sector** | Immediately confirms and switches to that browser |
@@ -131,14 +131,14 @@ Right-click the system tray icon to:
 # 1. Build standalone executable (generates resources\app.ico and dist\BrowserWheel.exe)
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 2. Compile and run all 44 automated self-tests
+# 2. Compile and run all 47 automated self-tests
 $Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $Src = Get-ChildItem .\src -Filter "*.cs" | ForEach-Object { $_.FullName }
 & $Csc /nologo /target:exe /utf8output /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /out:.\SelfTest.exe /main:BrowserWheel.SelfTestRunner @Src .\tests\SelfTest.cs
 .\SelfTest.exe
 ```
 
-The automated test suite validates: config round-trip & default auto-start, IME-independent `VK_PROCESSKEY` / hardware scan code `0x29` detection, radial sector hit-testing across 2/3/4/6 browsers, Chrome/Edge/Firefox `http://` & `https://` command-line forwarding templates, dual `HTTP + HTTPS` takeover checks, installed browser discovery with 128×128 icon extraction, and layered radial menu rendering.
+The automated test suite validates: config round-trip & default auto-start, IME-independent `VK_PROCESSKEY` / hardware scan code `0x29` detection, radial sector hit-testing across 2/3/4/6 browsers, rounded annular sector path geometry, 21-frame sub-pixel icon enlargement centroid drift (`< 0.05 px` zero-wobble check), Chrome/Edge/Firefox `http://` & `https://` command-line forwarding templates, dual `HTTP + HTTPS` takeover checks, installed browser discovery with 128×128 icon extraction, and frosted-glass radial menu rendering.
 
 ---
 
