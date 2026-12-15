@@ -35,6 +35,7 @@ namespace BrowserWheel
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool startMinimized = HasFlag(args, "--minimized");
+            bool openSettingsFlag = HasFlag(args, "--settings");
 
             bool createdNew;
             using (Mutex mutex = new Mutex(true, SingleInstanceMutexName, out createdNew))
@@ -43,17 +44,28 @@ namespace BrowserWheel
                 {
                     if (!startMinimized)
                     {
-                        MessageBox.Show(
-                            "BrowserWheel 已在系统托盘运行。\n请按住 Alt + ` 呼出环形切换菜单，或右键右下角托盘图标进行设置。",
-                            "BrowserWheel",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information);
+                        bool signaled = KeyboardHookManager.SendSignalToRunningInstance(openSettingsFlag);
+                        if (!signaled)
+                        {
+                            AppConfig existingCfg = AppConfig.Load(null);
+                            MessageBox.Show(
+                                string.Format(
+                                    "BrowserWheel 已在系统托盘运行。\n请按 {0} 呼出环形切换菜单，或右键右下角托盘图标进行设置。",
+                                    existingCfg.GetActiveHotkeysSummary()),
+                                "BrowserWheel",
+                                MessageBoxButtons.OK,
+                                MessageBoxIcon.Information);
+                        }
                     }
                     return 0;
                 }
 
                 using (TrayAppContext context = new TrayAppContext(startMinimized))
                 {
+                    if (openSettingsFlag)
+                    {
+                        context.OpenHotkeySettingsOnLoad();
+                    }
                     Application.Run(context);
                 }
                 GC.KeepAlive(mutex);

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace BrowserWheel
 {
@@ -20,6 +21,7 @@ namespace BrowserWheel
 
         private List<BrowserInfo> _browsers;
         private SetupGuideForm _guideForm;
+        private HotkeySettingsForm _hotkeySettingsForm;
         private bool _disposed;
 
         public TrayAppContext(bool startMinimized)
@@ -32,28 +34,42 @@ namespace BrowserWheel
             // 1. Register BrowserWheel as a legitimate HKCU Windows Web Browser (zero admin required)
             BrowserSwitcher.EnsureBrowserRegistration(_exePath);
 
-            // 2. Sync Windows auto-start registry key (enabled by default per Requirement #3)
+            // 2. Sync Windows auto-start registry key & desktop shortcut path if present
             AutoStartManager.SyncWithConfig(_config, _exePath);
+            DesktopShortcutManager.SyncPathIfExists(_exePath);
 
             // 3. Create overlay windows (handles pre-created for <2ms open latency)
             _radialForm = new RadialMenuForm();
             _toastForm = new SwitchToastForm();
 
-            // 4. Install IME-independent low-level global keyboard hook for Alt + `
+            // 4. Install IME-independent low-level global keyboard hook + RegisterHotKey fallback + IPC
             _hookManager = new KeyboardHookManager(_radialForm);
+            _hookManager.UpdateBindings(_config.PrimaryHotkey, _config.SecondaryHotkey);
             _hookManager.HotkeyPressed += OnHotkeyPressed;
             _hookManager.HotkeyReleasedConfirm += OnHotkeyReleasedConfirm;
             _hookManager.HotkeyCancelled += OnHotkeyCancelled;
+            _hookManager.ExternalShowMenuRequested += OnExternalShowMenuRequested;
+            _hookManager.ExternalShowSettingsRequested += OnExternalShowSettingsRequested;
 
             _radialForm.HoverSelectionStateChanged += delegate(object s, bool hovering)
             {
                 _hookManager.IsHoveringSelection = hovering;
             };
+            _radialForm.StickyModeChanged += delegate(object s, bool sticky)
+            {
+                _hookManager.IsStickyModeSynced = sticky;
+            };
             _radialForm.BrowserSelectedByClick += delegate(object s, BrowserInfo chosen)
             {
                 _radialForm.HideMenu();
                 _hookManager.ForceResetState();
-                ApplyBrowserSelection(chosen);
+                ApplyBrowserSelection(chosen, false);
+            };
+            _radialForm.BrowserDoubleClicked += delegate(object s, BrowserInfo chosen)
+            {
+                _radialForm.HideMenu();
+                _hookManager.ForceResetState();
+                ApplyBrowserSelection(chosen, true);
             };
             _radialForm.CancelledByRightClick += delegate
             {
@@ -71,6 +87,10 @@ namespace BrowserWheel
             };
 
             bool hookOk = _hookManager.Install();
+
+            // Auto-recover keyboard hook after Windows sleep/hibernate or lock/unlock
+            SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSystemSessionSwitch;
 
             // 5. Build System Tray Icon & Context Menu
             _trayMenu = new ContextMenuStrip();
@@ -92,7 +112,7 @@ namespace BrowserWheel
                 _notifyIcon.ShowBalloonTip(
                     4000,
                     "BrowserWheel 快捷键初始化异常",
-                    "全局键盘钩子安装失败，请检查安全软件拦截或重新启动。",
+                    "全局键盘钩子与系统热键均初始化失败，请右键托盘打开「快捷键与按键诊断设置」。",
                     ToolTipIcon.Warning);
             }
             else if (!BrowserSwitcher.IsBrowserWheelSystemDefault() && !_config.HasShownSetupGuide && !startMinimized)
@@ -108,12 +128,56 @@ namespace BrowserWheel
                 _notifyIcon.ShowBalloonTip(
                     2600,
                     "BrowserWheel 已在后台运行",
-                    string.Format("当前默认浏览器：{0}\n按住 Alt + ` 随时呼出环形切换菜单。", activeName),
+                    string.Format("当前默认浏览器：{0}\n按 {1} 随时呼出环形切换菜单。", activeName, _config.GetActiveHotkeysSummary()),
                     ToolTipIcon.Info);
             }
         }
 
-        private void OnHotkeyPressed(object sender, EventArgs e)
+        public void OpenHotkeySettingsOnLoad()
+        {
+            ShowHotkeySettings();
+        }
+
+        private void OnSystemPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == PowerModes.Resume && !_disposed)
+            {
+                RecoverHookAsync();
+            }
+        }
+
+        private void OnSystemSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (!_disposed &&
+                (e.Reason == SessionSwitchReason.SessionUnlock ||
+                 e.Reason == SessionSwitchReason.SessionLogon ||
+                 e.Reason == SessionSwitchReason.ConsoleConnect ||
+                 e.Reason == SessionSwitchReason.RemoteConnect))
+            {
+                RecoverHookAsync();
+            }
+        }
+
+        private void RecoverHookAsync()
+        {
+            try
+            {
+                if (_radialForm != null && !_radialForm.IsDisposed && _radialForm.IsHandleCreated)
+                {
+                    _radialForm.BeginInvoke(new Action(delegate
+                    {
+                        if (_disposed) return;
+                        _radialForm.HideMenu();
+                        _hookManager.Reinstall();
+                    }));
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnHotkeyPressed(object sender, HotkeyTriggeredEventArgs e)
         {
             if (_radialForm.IsMenuOpen)
             {
@@ -123,15 +187,28 @@ namespace BrowserWheel
             {
                 RefreshBrowsers(false);
             }
-            _radialForm.ShowAtCursor(_browsers, _config.ActiveBrowserId);
+            HotkeyBinding binding = e != null ? e.Binding : _config.PrimaryHotkey;
+            _radialForm.ShowAtCursor(_browsers, _config.ActiveBrowserId, binding, false);
+            _hookManager.IsMenuOpenSynced = _radialForm.IsMenuOpen;
+            _hookManager.IsStickyModeSynced = _radialForm.IsStickyMode;
         }
 
         private void OnHotkeyReleasedConfirm(object sender, EventArgs e)
         {
             if (!_radialForm.IsMenuOpen)
             {
+                _hookManager.ForceResetState();
                 return;
             }
+
+            // Quick tap without leaving center enters sticky clickable mode instead of vanishing invisibly
+            if (_radialForm.TryEnterStickyModeIfQuickTap())
+            {
+                _hookManager.IsMenuOpenSynced = true;
+                _hookManager.IsStickyModeSynced = true;
+                return;
+            }
+
             BrowserInfo selected = _radialForm.HideAndTakeSelection();
             _hookManager.ForceResetState();
             if (selected != null)
@@ -146,7 +223,39 @@ namespace BrowserWheel
             _hookManager.ForceResetState();
         }
 
+        private void OnExternalShowMenuRequested(object sender, EventArgs e)
+        {
+            ShowRadialMenuSticky();
+        }
+
+        private void OnExternalShowSettingsRequested(object sender, EventArgs e)
+        {
+            ShowHotkeySettings();
+        }
+
+        private void ShowRadialMenuSticky()
+        {
+            if (_radialForm.IsMenuOpen)
+            {
+                _radialForm.HideMenu();
+                _hookManager.ForceResetState();
+                return;
+            }
+            if (_browsers.Count == 0)
+            {
+                RefreshBrowsers(false);
+            }
+            _radialForm.ShowAtCursor(_browsers, _config.ActiveBrowserId, null, true);
+            _hookManager.IsMenuOpenSynced = _radialForm.IsMenuOpen;
+            _hookManager.IsStickyModeSynced = _radialForm.IsStickyMode;
+        }
+
         private void ApplyBrowserSelection(BrowserInfo selected)
+        {
+            ApplyBrowserSelection(selected, false);
+        }
+
+        private void ApplyBrowserSelection(BrowserInfo selected, bool launchBrowser)
         {
             if (selected == null)
             {
@@ -157,10 +266,16 @@ namespace BrowserWheel
             _config.Save(null);
             UpdateTrayVisuals();
 
+            bool launched = false;
+            if (launchBrowser)
+            {
+                launched = BrowserSwitcher.LaunchBrowser(selected);
+            }
+
             TakeoverStatus status = BrowserSwitcher.GetTakeoverStatus();
             if (_config.ShowSwitchToast)
             {
-                _toastForm.ShowSwitchNotice(selected, status);
+                _toastForm.ShowSwitchNotice(selected, status, launched);
             }
         }
 
@@ -222,9 +337,10 @@ namespace BrowserWheel
                 _notifyIcon.Icon = _fallbackTrayIcon;
             }
 
+            string hotkeyDisplay = _config.GetPrimaryHotkeyDisplay();
             string tip = active != null
-                ? string.Format("BrowserWheel · 当前默认: {0}\n按住 Alt+` 切换", active.ShortName)
-                : "BrowserWheel · 按住 Alt+` 切换默认浏览器";
+                ? string.Format("BrowserWheel · 当前默认: {0}\n按 {1} 切换", active.ShortName, hotkeyDisplay)
+                : string.Format("BrowserWheel · 按 {0} 切换默认浏览器", hotkeyDisplay);
             // Windows NotifyIcon.Text limit is 63 characters
             if (tip.Length > 63)
             {
@@ -266,6 +382,11 @@ namespace BrowserWheel
             statusItem.ForeColor = status.IsFullyTakenOver ? Color.FromArgb(16, 130, 88) : Color.FromArgb(196, 110, 0);
             statusItem.Click += delegate { ShowSetupGuide(); };
             _trayMenu.Items.Add(statusItem);
+
+            ToolStripMenuItem openWheelNow = new ToolStripMenuItem(
+                string.Format("立即呼出环形切换菜单 ({0})", _config.GetActiveHotkeysSummary()));
+            openWheelNow.Click += delegate { ShowRadialMenuSticky(); };
+            _trayMenu.Items.Add(openWheelNow);
 
             _trayMenu.Items.Add(new ToolStripSeparator());
 
@@ -316,6 +437,48 @@ namespace BrowserWheel
                 };
                 _trayMenu.Items.Add(clearCustom);
             }
+
+            _trayMenu.Items.Add(new ToolStripSeparator());
+
+            ToolStripMenuItem hotkeySettingsItem = new ToolStripMenuItem(
+                string.Format("快捷键与按键诊断设置 ({0})...", _config.GetActiveHotkeysSummary()));
+            hotkeySettingsItem.Click += delegate { ShowHotkeySettings(); };
+            _trayMenu.Items.Add(hotkeySettingsItem);
+
+            ToolStripMenuItem resetHookItem = new ToolStripMenuItem("重置/修复全局快捷键钩子");
+            resetHookItem.Click += delegate
+            {
+                bool ok = _hookManager.Reinstall();
+                _notifyIcon.ShowBalloonTip(
+                    2200,
+                    ok ? "BrowserWheel 快捷键已重置" : "BrowserWheel 快捷键重置异常",
+                    ok
+                        ? string.Format("已重新挂载底层钩子与系统热键：{0}", _config.GetActiveHotkeysSummary())
+                        : "底层键盘钩子安装失败，请打开「快捷键与按键诊断设置」查看状态。",
+                    ok ? ToolTipIcon.Info : ToolTipIcon.Warning);
+            };
+            _trayMenu.Items.Add(resetHookItem);
+
+            ToolStripMenuItem desktopShortcutItem = new ToolStripMenuItem("在桌面创建快捷方式 (BrowserWheel.lnk)");
+            desktopShortcutItem.Checked = DesktopShortcutManager.Exists();
+            desktopShortcutItem.Click += delegate
+            {
+                if (DesktopShortcutManager.Exists())
+                {
+                    DesktopShortcutManager.Remove();
+                    _notifyIcon.ShowBalloonTip(2000, "BrowserWheel", "已移除桌面快捷方式。", ToolTipIcon.Info);
+                }
+                else
+                {
+                    bool created = DesktopShortcutManager.CreateOrUpdate(_exePath);
+                    _notifyIcon.ShowBalloonTip(
+                        2400,
+                        "BrowserWheel",
+                        created ? "已创建桌面快捷方式，双击桌面图标可直接呼出环形菜单。" : "创建桌面快捷方式失败。",
+                        created ? ToolTipIcon.Info : ToolTipIcon.Warning);
+                }
+            };
+            _trayMenu.Items.Add(desktopShortcutItem);
 
             _trayMenu.Items.Add(new ToolStripSeparator());
 
@@ -370,9 +533,33 @@ namespace BrowserWheel
                 _guideForm.Activate();
                 return;
             }
-            _guideForm = new SetupGuideForm(delegate { return _browsers; });
+            _guideForm = new SetupGuideForm(
+                delegate { return _browsers; },
+                delegate { return _config.GetActiveHotkeysSummary(); },
+                delegate { ShowHotkeySettings(); });
             _guideForm.FormClosed += delegate { _guideForm = null; };
             _guideForm.Show();
+        }
+
+        private void ShowHotkeySettings()
+        {
+            if (_hotkeySettingsForm != null && !_hotkeySettingsForm.IsDisposed)
+            {
+                _hotkeySettingsForm.Activate();
+                return;
+            }
+            _hotkeySettingsForm = new HotkeySettingsForm(
+                _config,
+                _hookManager,
+                _exePath,
+                delegate
+                {
+                    _hookManager.UpdateBindings(_config.PrimaryHotkey, _config.SecondaryHotkey);
+                    UpdateTrayVisuals();
+                },
+                delegate { ShowRadialMenuSticky(); });
+            _hotkeySettingsForm.FormClosed += delegate { _hotkeySettingsForm = null; };
+            _hotkeySettingsForm.Show();
         }
 
         private void AddCustomBrowser()
@@ -434,6 +621,7 @@ namespace BrowserWheel
             }
 
             AutoStartManager.SetEnabled(false, _exePath);
+            DesktopShortcutManager.Remove();
             BrowserSwitcher.UnregisterBrowserHandler();
             BrowserSwitcher.OpenDefaultAppsSettingsRoot();
             ExitThread();
@@ -462,6 +650,14 @@ namespace BrowserWheel
             }
             _disposed = true;
 
+            SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSystemSessionSwitch;
+
+            if (_hotkeySettingsForm != null && !_hotkeySettingsForm.IsDisposed)
+            {
+                _hotkeySettingsForm.Close();
+                _hotkeySettingsForm.Dispose();
+            }
             if (_hookManager != null)
             {
                 _hookManager.Dispose();

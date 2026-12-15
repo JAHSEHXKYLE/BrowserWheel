@@ -20,8 +20,10 @@ namespace BrowserWheel
 
             TestDefaultConfigAndPersistence();
             TestImeIndependentKeyMatching();
+            TestHotkeyBindingAndDesktopShortcut();
             TestRadialGeometry();
             TestRoundedSectorPaths();
+            TestDoubleClickSectorAndLogo();
             TestCommandForwardingAndCliParsing();
             List<BrowserInfo> detected = TestBrowserDetectionAndIcons();
             TestIconScalingZeroWobble(detected);
@@ -98,6 +100,94 @@ namespace BrowserWheel
             Assert(KeyboardHookManager.IsAltVirtualKey(NativeMethods.VK_LMENU) && KeyboardHookManager.IsAltVirtualKey(NativeMethods.VK_RMENU), "Key.LeftRightAlt", "Expected true");
         }
 
+        private static void TestHotkeyBindingAndDesktopShortcut()
+        {
+            HotkeyBinding primary = HotkeyBinding.CreateDefaultPrimary();
+            Assert(primary.ToDisplayString() == "Alt + `", "Hotkey.DefaultPrimaryDisplay", primary.ToDisplayString());
+            Assert(KeyboardHookManager.MatchesBindingKey(primary, 0xE5, 0x29, 0), "Hotkey.PrimaryChineseImeScanMatch", "Expected true");
+            Assert(KeyboardHookManager.MatchesBindingModifiers(primary, true, false, false, false), "Hotkey.PrimaryAltModifierMatch", "Expected true");
+            Assert(!KeyboardHookManager.MatchesBindingModifiers(primary, true, true, false, false), "Hotkey.PrimaryRejectsExtraCtrl", "Expected false");
+
+            HotkeyBinding custom = HotkeyBinding.CreatePreset(true, true, true, false, false, 0x57, 0x11, true);
+            Assert(custom.ToDisplayString() == "Ctrl + Alt + W", "Hotkey.CustomDisplay", custom.ToDisplayString());
+            Assert(KeyboardHookManager.MatchesBindingKey(custom, 0xE5, 0x11, 0), "Hotkey.CustomChineseImeScanMatch", "Expected true");
+            Assert(KeyboardHookManager.MatchesBindingModifiers(custom, true, true, false, false), "Hotkey.CustomModifiersMatch", "Expected true");
+
+            // Legacy JSON config without hotkey fields must load cleanly with defaults
+            string legacyPath = Path.Combine(Path.GetTempPath(), "bw_legacy_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                File.WriteAllText(legacyPath, "{\"ActiveBrowserName\":\"Edge\",\"AutoStart\":true}", System.Text.Encoding.UTF8);
+                AppConfig legacy = AppConfig.Load(legacyPath);
+                Assert(legacy.PrimaryHotkey != null && legacy.PrimaryHotkey.ToDisplayString() == "Alt + `", "Hotkey.LegacyConfigDefaultPrimary", "Expected Alt + `");
+                Assert(legacy.SecondaryHotkey != null && !legacy.SecondaryHotkey.Enabled, "Hotkey.LegacyConfigDefaultSecondaryDisabled", "Expected disabled secondary");
+            }
+            finally
+            {
+                if (File.Exists(legacyPath)) File.Delete(legacyPath);
+            }
+
+            // Verify custom primary + secondary round-trip persistence
+            string cfgPath = Path.Combine(Path.GetTempPath(), "bw_hk_" + Guid.NewGuid().ToString("N") + ".json");
+            try
+            {
+                AppConfig cfg = new AppConfig();
+                cfg.SecondaryHotkey = custom;
+                cfg.Save(cfgPath);
+                AppConfig loaded = AppConfig.Load(cfgPath);
+                Assert(loaded.SecondaryHotkey != null && loaded.SecondaryHotkey.Enabled && loaded.SecondaryHotkey.ToDisplayString() == "Ctrl + Alt + W",
+                    "Hotkey.SecondaryRoundTrip", loaded.SecondaryHotkey != null ? loaded.SecondaryHotkey.ToDisplayString() : "null");
+                Assert(loaded.GetActiveHotkeysSummary() == "Alt + ` / Ctrl + Alt + W",
+                    "Hotkey.ActiveSummaryBoth", loaded.GetActiveHotkeysSummary());
+            }
+            finally
+            {
+                if (File.Exists(cfgPath)) File.Delete(cfgPath);
+            }
+
+            // Verify async dispatch never runs synchronously on UI thread (prevents WH_KEYBOARD_LL timeout)
+            using (System.Windows.Forms.Form dummy = new System.Windows.Forms.Form())
+            {
+                IntPtr h = dummy.Handle;
+                if (h == IntPtr.Zero) throw new InvalidOperationException("dummy handle failed");
+                using (KeyboardHookManager mgr = new KeyboardHookManager(dummy))
+                {
+                    bool ranSynchronously = false;
+                    bool ranAfterPump = false;
+                    mgr.HotkeyCancelled += delegate { ranSynchronously = true; ranAfterPump = true; };
+
+                    MethodInfo dispatchMethod = typeof(KeyboardHookManager).GetMethod(
+                        "DispatchAsync", BindingFlags.Instance | BindingFlags.NonPublic);
+                    FieldInfo evtField = typeof(KeyboardHookManager).GetField(
+                        "HotkeyCancelled", BindingFlags.Instance | BindingFlags.NonPublic);
+                    EventHandler handler = (EventHandler)evtField.GetValue(mgr);
+
+                    dispatchMethod.Invoke(mgr, new object[] { handler });
+                    Assert(!ranSynchronously, "Hook.DispatchIsStrictlyAsyncOnUiThread", "Handler ran synchronously inside HookProc!");
+                    System.Windows.Forms.Application.DoEvents();
+                    Assert(ranAfterPump, "Hook.AsyncDispatchExecutesOnMessagePump", "Handler did not execute on message loop");
+                }
+            }
+
+            // Verify Windows Desktop .lnk shortcut creation, target readback & cleanup
+            string tempLnk = Path.Combine(Path.GetTempPath(), "bw_shortcut_" + Guid.NewGuid().ToString("N") + ".lnk");
+            string selfExe = Assembly.GetExecutingAssembly().Location;
+            try
+            {
+                bool created = DesktopShortcutManager.CreateOrUpdateAt(tempLnk, selfExe, "", "BrowserWheel Test");
+                string target = DesktopShortcutManager.ReadTargetPath(tempLnk);
+                Assert(created && DesktopShortcutManager.ExistsAt(tempLnk), "Shortcut.CreateDesktopLnk", tempLnk);
+                Assert(string.Equals(BrowserDetector.NormalizePath(target), BrowserDetector.NormalizePath(selfExe), StringComparison.OrdinalIgnoreCase),
+                    "Shortcut.TargetPathRoundTrip", target);
+                bool removed = DesktopShortcutManager.RemoveAt(tempLnk);
+                Assert(removed && !DesktopShortcutManager.ExistsAt(tempLnk), "Shortcut.RemoveDesktopLnk", "File still exists");
+            }
+            finally
+            {
+                DesktopShortcutManager.RemoveAt(tempLnk);
+            }
+        }
+
         private static void TestRadialGeometry()
         {
             // Center deadzone
@@ -159,6 +249,104 @@ namespace BrowserWheel
                 }
             }
             Assert(allValid, "Radial.RoundedSectorPathsValidAllCounts", "Invalid rounded path geometry");
+        }
+
+        private static void TestDoubleClickSectorAndLogo()
+        {
+            // 1. Verify rapid double-click on same sector triggers BrowserDoubleClicked (not single-click)
+            BrowserInfo b0 = new BrowserInfo();
+            b0.Id = "mock-chrome";
+            b0.Name = "Google Chrome";
+            b0.ShortName = "Chrome";
+            b0.IconBitmap = AppIconFactory.CreateFallbackBrowserBitmap("Chrome", 128);
+
+            BrowserInfo b1 = new BrowserInfo();
+            b1.Id = "mock-edge";
+            b1.Name = "Microsoft Edge";
+            b1.ShortName = "Edge";
+            b1.IconBitmap = AppIconFactory.CreateFallbackBrowserBitmap("Edge", 128);
+
+            try
+            {
+                List<BrowserInfo> list = new List<BrowserInfo>();
+                list.Add(b0);
+                list.Add(b1);
+
+                using (RadialMenuForm form = new RadialMenuForm())
+                {
+                    BrowserInfo singleChosen = null;
+                    BrowserInfo doubleChosen = null;
+                    form.BrowserSelectedByClick += delegate(object s, BrowserInfo b) { singleChosen = b; };
+                    form.BrowserDoubleClicked += delegate(object s, BrowserInfo b) { doubleChosen = b; };
+
+                    form.ShowAtCursor(list, b1.Id, null, true);
+                    form.HandleSectorLeftClick(0, b0, false);
+                    Assert(doubleChosen == null && singleChosen == null, "Click.FirstClickDefersForDoubleClick", "Should defer briefly");
+
+                    // Second click on same sector within double-click window launches browser
+                    form.HandleSectorLeftClick(0, b0, false);
+                    Assert(doubleChosen == b0 && singleChosen == null, "Click.SecondClickSameSectorTriggersDoubleClick", "Expected double-click on b0");
+
+                    // Clicking sector 0 then quickly sector 1 must NOT falsely trigger double-click on sector 1
+                    doubleChosen = null;
+                    form.HandleSectorLeftClick(0, b0, false);
+                    form.HandleSectorLeftClick(1, b1, false);
+                    Assert(doubleChosen == null, "Click.DifferentSectorDoesNotFalseDoubleClick", "Unexpected double-click across sectors");
+
+                    // System-reported WM_LBUTTONDBLCLK (e.Clicks == 2) triggers double-click immediately
+                    form.HandleSectorLeftClick(1, b1, true);
+                    Assert(doubleChosen == b1, "Click.SystemDoubleClickEventTriggersLaunch", "Expected double-click on b1");
+
+                    form.HideMenu();
+                }
+            }
+            finally
+            {
+                b0.Dispose();
+                b1.Dispose();
+            }
+
+            // 2. Verify LaunchBrowser safely guards invalid / self targets & strips Opera "--" placeholder
+            string launchExe;
+            string launchArgs;
+            BrowserSwitcher.BuildLaunchCommand(
+                "\"C:\\Tools\\Opera\\opera.exe\" -- \"%1\"",
+                @"C:\Tools\Opera\opera.exe",
+                "",
+                out launchExe,
+                out launchArgs);
+            Assert(launchArgs == "", "Cmd.OperaStripDoubleDashPlaceholder", launchArgs);
+            Assert(!BrowserSwitcher.LaunchBrowser(null), "Launch.NullBrowserReturnsFalse", "Expected false");
+            BrowserInfo missing = new BrowserInfo();
+            missing.ExecutablePath = @"C:\NonExistent\FakeBrowser12345.exe";
+            Assert(!BrowserSwitcher.LaunchBrowser(missing), "Launch.MissingExeReturnsFalse", "Expected false");
+
+            // 3. Verify redesigned vector logo across all icon sizes (16..256) and ICO generation
+            int[] iconSizes = new int[] { 16, 24, 32, 48, 64, 128, 256 };
+            bool allLogoSizesValid = true;
+            for (int i = 0; i < iconSizes.Length; i++)
+            {
+                using (Bitmap logo = AppIconFactory.RenderAppLogoBitmap(iconSizes[i]))
+                {
+                    if (logo == null || logo.Width != iconSizes[i] || logo.Height != iconSizes[i] || !HasNonTransparentPixels(logo))
+                    {
+                        allLogoSizesValid = false;
+                    }
+                }
+            }
+            Assert(allLogoSizesValid, "Logo.AllMultiResSizesValid", "One or more logo sizes invalid");
+
+            string tempIco = Path.Combine(Path.GetTempPath(), "bw_logo_" + Guid.NewGuid().ToString("N") + ".ico");
+            try
+            {
+                AppIconFactory.SaveMultiSizeIco(tempIco);
+                FileInfo fi = new FileInfo(tempIco);
+                Assert(fi.Exists && fi.Length > 4096, "Logo.SaveMultiSizeIcoValid", fi.Exists ? fi.Length.ToString() : "missing");
+            }
+            finally
+            {
+                if (File.Exists(tempIco)) File.Delete(tempIco);
+            }
         }
 
         private static void TestIconScalingZeroWobble(List<BrowserInfo> detected)

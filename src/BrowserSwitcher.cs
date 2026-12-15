@@ -420,6 +420,62 @@ namespace BrowserWheel
         }
 
         /// <summary>
+        /// Launches the specified browser directly (with no URL) so a clean browser window opens.
+        /// </summary>
+        public static bool LaunchBrowser(BrowserInfo browser)
+        {
+            if (browser == null || string.IsNullOrEmpty(browser.ExecutablePath))
+            {
+                return false;
+            }
+
+            string exePath = BrowserDetector.NormalizePath(browser.ExecutablePath);
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+            {
+                return false;
+            }
+
+            if (string.Equals(Path.GetFileName(exePath), "BrowserWheel.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string launchExe;
+            string launchArgs;
+            BuildLaunchCommand(browser.CommandTemplate, exePath, string.Empty, out launchExe, out launchArgs);
+
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = launchExe;
+                psi.Arguments = launchArgs;
+                string workDir = Path.GetDirectoryName(launchExe);
+                if (!string.IsNullOrEmpty(workDir) && Directory.Exists(workDir))
+                {
+                    psi.WorkingDirectory = workDir;
+                }
+                psi.UseShellExecute = false;
+                Process.Start(psi);
+                return true;
+            }
+            catch
+            {
+                try
+                {
+                    ProcessStartInfo fallback = new ProcessStartInfo();
+                    fallback.FileName = exePath;
+                    fallback.UseShellExecute = true;
+                    Process.Start(fallback);
+                    return true;
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        /// <summary>
         /// Ultra-fast URL / HTML forwarder invoked when Windows launches BrowserWheel.exe --open &lt;target&gt;
         /// for either http://, https://, or local HTML files.
         /// </summary>
@@ -625,11 +681,18 @@ namespace BrowserWheel
             s = ReplaceIgnoreCase(s, "--single-argument %1", string.Empty);
             s = ReplaceIgnoreCase(s, "-osint -url \"%1\"", string.Empty);
             s = ReplaceIgnoreCase(s, "-url \"%1\"", string.Empty);
+            s = ReplaceIgnoreCase(s, "-- \"%1\"", string.Empty);
+            s = ReplaceIgnoreCase(s, "-- %1", string.Empty);
             s = ReplaceIgnoreCase(s, "\"%1\"", string.Empty);
             s = ReplaceIgnoreCase(s, "%1", string.Empty);
             s = ReplaceIgnoreCase(s, "\"%L\"", string.Empty);
             s = ReplaceIgnoreCase(s, "%L", string.Empty);
-            return s.Trim();
+            s = s.Trim();
+            if (s == "--")
+            {
+                return string.Empty;
+            }
+            return s;
         }
 
         private static string QuoteArg(string value)

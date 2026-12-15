@@ -33,10 +33,12 @@
     <Compile Include="src\BrowserDetector.cs" />
     <Compile Include="src\BrowserSwitcher.cs" />
     <Compile Include="src\AutoStartManager.cs" />
+    <Compile Include="src\DesktopShortcutManager.cs" />
     <Compile Include="src\KeyboardHookManager.cs" />
     <Compile Include="src\RadialMenuForm.cs" />
     <Compile Include="src\SwitchToastForm.cs" />
     <Compile Include="src\SetupGuideForm.cs" />
+    <Compile Include="src\HotkeySettingsForm.cs" />
     <Compile Include="src\TrayAppContext.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />

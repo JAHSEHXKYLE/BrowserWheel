@@ -61,6 +61,11 @@ namespace BrowserWheel
 
         public void ShowSwitchNotice(BrowserInfo browser, TakeoverStatus status)
         {
+            ShowSwitchNotice(browser, status, false);
+        }
+
+        public void ShowSwitchNotice(BrowserInfo browser, TakeoverStatus status, bool launchedBrowser)
+        {
             if (browser == null)
             {
                 return;
@@ -72,9 +77,17 @@ namespace BrowserWheel
             NativeMethods.RECT work = NativeMethods.GetWorkAreaForPoint(cursor.X, cursor.Y);
 
             bool isSystemTakeoverActive = status.IsFullyTakenOver;
-            string primary = "默认浏览器已切换：" + browser.Name;
+            string primary = launchedBrowser
+                ? ("已切换并打开：" + browser.Name)
+                : ("默认浏览器已切换：" + browser.Name);
             string secondary;
-            if (status.IsFullyTakenOver)
+            if (launchedBrowser)
+            {
+                secondary = status.IsFullyTakenOver
+                    ? "已设为全局默认并正在启动浏览器窗口"
+                    : "正在启动浏览器窗口（可在托盘向导完成系统协议接管）";
+            }
+            else if (status.IsFullyTakenOver)
             {
                 secondary = "HTTP 与 HTTPS 链接将立即使用此浏览器打开";
             }

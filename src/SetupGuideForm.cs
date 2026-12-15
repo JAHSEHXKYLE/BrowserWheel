@@ -12,20 +12,29 @@ namespace BrowserWheel
         private readonly Label _protocolRow;
         private readonly Label _statusDesc;
         private readonly Label _browsersLabel;
+        private readonly Label _subLabel;
+        private readonly Label _howBody;
         private readonly Button _openSettingsBtn;
         private readonly Timer _pollTimer;
         private readonly Func<List<BrowserInfo>> _getBrowsers;
+        private readonly Func<string> _getHotkeySummary;
+        private readonly Action _onOpenHotkeySettings;
 
-        public SetupGuideForm(Func<List<BrowserInfo>> getBrowsers)
+        public SetupGuideForm(
+            Func<List<BrowserInfo>> getBrowsers,
+            Func<string> getHotkeySummary,
+            Action onOpenHotkeySettings)
         {
             _getBrowsers = getBrowsers;
+            _getHotkeySummary = getHotkeySummary;
+            _onOpenHotkeySettings = onOpenHotkeySettings;
 
             Text = "BrowserWheel - 全局默认浏览器环形切换";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
-            ClientSize = new Size(532, 424);
+            ClientSize = new Size(540, 444);
             BackColor = Color.FromArgb(20, 24, 34);
             ForeColor = Color.FromArgb(240, 244, 250);
             Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
@@ -39,13 +48,12 @@ namespace BrowserWheel
             titleLabel.AutoSize = true;
             Controls.Add(titleLabel);
 
-            Label subLabel = new Label();
-            subLabel.Text = "按住 Alt + `（无论中/英文输入法）呼出环形菜单，划向图标并松开即刻切换";
-            subLabel.Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
-            subLabel.ForeColor = Color.FromArgb(164, 178, 200);
-            subLabel.Location = new Point(26, 52);
-            subLabel.Size = new Size(480, 22);
-            Controls.Add(subLabel);
+            _subLabel = new Label();
+            _subLabel.Font = new Font("Microsoft YaHei UI", 9.0f, FontStyle.Regular);
+            _subLabel.ForeColor = Color.FromArgb(164, 178, 200);
+            _subLabel.Location = new Point(26, 52);
+            _subLabel.Size = new Size(488, 22);
+            Controls.Add(_subLabel);
 
             Panel statusCard = new Panel();
             statusCard.Location = new Point(26, 84);
@@ -86,16 +94,12 @@ namespace BrowserWheel
             howTitle.AutoSize = true;
             howCard.Controls.Add(howTitle);
 
-            Label howBody = new Label();
-            howBody.Text =
-                "1. 点击下方按钮，在系统设置顶部点「设为默认值」（确保 HTTP 与 HTTPS 均为 BrowserWheel）。\r\n" +
-                "2. 任意界面按住 Alt + `（键盘左上角 Tab 上方键），中英文输入法均可直接呼出。\r\n" +
-                "3. 移动鼠标到目标浏览器方向（图标自动放大），松开快捷键即完成全局默认切换。";
-            howBody.Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular);
-            howBody.ForeColor = Color.FromArgb(212, 220, 232);
-            howBody.Location = new Point(16, 34);
-            howBody.Size = new Size(452, 60);
-            howCard.Controls.Add(howBody);
+            _howBody = new Label();
+            _howBody.Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Regular);
+            _howBody.ForeColor = Color.FromArgb(212, 220, 232);
+            _howBody.Location = new Point(16, 34);
+            _howBody.Size = new Size(452, 60);
+            howCard.Controls.Add(_howBody);
 
             _browsersLabel = new Label();
             _browsersLabel.Font = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular);
@@ -110,9 +114,9 @@ namespace BrowserWheel
             _openSettingsBtn.FlatAppearance.BorderSize = 0;
             _openSettingsBtn.BackColor = Color.FromArgb(37, 132, 248);
             _openSettingsBtn.ForeColor = Color.White;
-            _openSettingsBtn.Font = new Font("Microsoft YaHei UI", 9.8f, FontStyle.Bold);
-            _openSettingsBtn.Location = new Point(26, 360);
-            _openSettingsBtn.Size = new Size(278, 40);
+            _openSettingsBtn.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            _openSettingsBtn.Location = new Point(26, 358);
+            _openSettingsBtn.Size = new Size(230, 40);
             _openSettingsBtn.Cursor = Cursors.Hand;
             _openSettingsBtn.Click += delegate
             {
@@ -120,15 +124,34 @@ namespace BrowserWheel
             };
             Controls.Add(_openSettingsBtn);
 
+            Button hotkeyBtn = new Button();
+            hotkeyBtn.Text = "快捷键与桌面图标";
+            hotkeyBtn.FlatStyle = FlatStyle.Flat;
+            hotkeyBtn.FlatAppearance.BorderColor = Color.FromArgb(72, 92, 128);
+            hotkeyBtn.BackColor = Color.FromArgb(38, 48, 68);
+            hotkeyBtn.ForeColor = Color.FromArgb(228, 238, 255);
+            hotkeyBtn.Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
+            hotkeyBtn.Location = new Point(266, 358);
+            hotkeyBtn.Size = new Size(140, 40);
+            hotkeyBtn.Cursor = Cursors.Hand;
+            hotkeyBtn.Click += delegate
+            {
+                if (_onOpenHotkeySettings != null)
+                {
+                    _onOpenHotkeySettings();
+                }
+            };
+            Controls.Add(hotkeyBtn);
+
             Button closeBtn = new Button();
             closeBtn.Text = "后台运行";
             closeBtn.FlatStyle = FlatStyle.Flat;
             closeBtn.FlatAppearance.BorderColor = Color.FromArgb(72, 82, 102);
             closeBtn.BackColor = Color.FromArgb(36, 42, 56);
             closeBtn.ForeColor = Color.FromArgb(228, 234, 244);
-            closeBtn.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular);
-            closeBtn.Location = new Point(320, 360);
-            closeBtn.Size = new Size(186, 40);
+            closeBtn.Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
+            closeBtn.Location = new Point(416, 358);
+            closeBtn.Size = new Size(98, 40);
             closeBtn.Cursor = Cursors.Hand;
             closeBtn.Click += delegate { Close(); };
             Controls.Add(closeBtn);
@@ -143,6 +166,13 @@ namespace BrowserWheel
 
         private void RefreshStatus()
         {
+            string hotkeyText = (_getHotkeySummary != null) ? _getHotkeySummary() : "Alt + `";
+            _subLabel.Text = string.Format("按住或轻按 {0} 呼出环形菜单（中/英文输入法均可），也可自定义快捷键", hotkeyText);
+            _howBody.Text =
+                "1. 点击下方按钮，在系统设置顶部点「设为默认值」（确保 HTTP 与 HTTPS 均为 BrowserWheel）。\r\n" +
+                string.Format("2. 任意界面按 {0} 呼出环形菜单：松开或单击切换默认，双击对应扇区直接打开浏览器。\r\n", hotkeyText) +
+                "3. 点击下方「快捷键与桌面图标」可自定义桌面全局热键、查看实时按键诊断或创建桌面图标。";
+
             TakeoverStatus status = BrowserSwitcher.GetTakeoverStatus();
 
             string httpState = status.HttpTakenOver ? "HTTP：✓ 已接管" : "HTTP：✗ 未接管";
@@ -156,7 +186,9 @@ namespace BrowserWheel
             {
                 _statusBadge.Text = "● 已完成 HTTP & HTTPS 全局默认浏览器接管";
                 _statusBadge.ForeColor = Color.FromArgb(52, 211, 153);
-                _statusDesc.Text = "现在按住 Alt + ` 即可毫秒级切换全局默认浏览器，所有 http:// 与 https:// 网页链接都会自动使用您选定的浏览器打开。";
+                _statusDesc.Text = string.Format(
+                    "现在按 {0} 即可毫秒级切换全局默认浏览器，所有 http:// 与 https:// 网页链接都会自动使用您选定的浏览器打开。",
+                    hotkeyText);
                 _openSettingsBtn.Text = "再次打开 Windows 默认应用设置";
                 _openSettingsBtn.BackColor = Color.FromArgb(30, 140, 100);
             }

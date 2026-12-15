@@ -655,15 +655,26 @@ namespace BrowserWheel
     public sealed class RadialMenuForm : Form
     {
         private readonly Timer _animTimer;
+        private readonly Timer _singleClickTimer;
         private readonly Stopwatch _frameWatch;
+        private readonly Stopwatch _openWatch;
         private List<BrowserInfo> _browsers;
         private List<SubpixelIconSprite> _iconSprites;
+        private Bitmap[] _cachedIconSources;
         private string _activeBrowserId;
+        private HotkeyBinding _activeBinding;
         private float[] _hoverAnim;
 
         private int _hoveredIndex;
+        private int _pendingClickIndex;
+        private BrowserInfo _pendingClickBrowser;
         private double _pointerAngleDeg;
         private bool _hasPointerDirection;
+        private bool _stickyMode;
+        private bool _everHoveredSector;
+        private bool _prevLeftDown;
+        private bool _prevRightDown;
+        private bool _prevEscDown;
 
         private float _dpiScale;
         private int _canvasSize;
@@ -684,15 +695,23 @@ namespace BrowserWheel
         private Bitmap _blurredBackdrop;
 
         private const int IconPadPx = 12;
+        private const int QuickTapStickyThresholdMs = 260;
 
         public event EventHandler<BrowserInfo> BrowserSelectedByClick;
+        public event EventHandler<BrowserInfo> BrowserDoubleClicked;
         public event EventHandler CancelledByRightClick;
         public event EventHandler<bool> HoverSelectionStateChanged;
+        public event EventHandler<bool> StickyModeChanged;
         public event EventHandler FailsafeReleased;
 
         public bool IsMenuOpen
         {
             get { return _isOpen; }
+        }
+
+        public bool IsStickyMode
+        {
+            get { return _stickyMode; }
         }
 
         public BrowserInfo HoveredBrowser
@@ -711,11 +730,14 @@ namespace BrowserWheel
         {
             _browsers = new List<BrowserInfo>();
             _iconSprites = new List<SubpixelIconSprite>();
+            _cachedIconSources = new Bitmap[0];
             _hoverAnim = new float[0];
             _hoveredIndex = -1;
+            _pendingClickIndex = -1;
             _dpiScale = 1.0f;
             _activeBrowserId = string.Empty;
             _frameWatch = new Stopwatch();
+            _openWatch = new Stopwatch();
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -728,6 +750,13 @@ namespace BrowserWheel
             _animTimer = new Timer();
             _animTimer.Interval = 10; // ~100 Hz smooth polling paired with timeBeginPeriod(1) while open
             _animTimer.Tick += OnAnimationTick;
+
+            int dblMs = SystemInformation.DoubleClickTime;
+            if (dblMs < 240) dblMs = 240;
+            if (dblMs > 360) dblMs = 360;
+            _singleClickTimer = new Timer();
+            _singleClickTimer.Interval = dblMs;
+            _singleClickTimer.Tick += OnSingleClickTimerTick;
 
             // Force handle creation early so ShowAtCursor is instantaneous
             IntPtr h = Handle;
@@ -773,8 +802,11 @@ namespace BrowserWheel
                 return;
             }
 
+            UpdateHoverFromCursor();
+
             if (e.Button == MouseButtons.Right)
             {
+                CancelPendingClick();
                 EventHandler cancel = CancelledByRightClick;
                 if (cancel != null)
                 {
@@ -786,24 +818,97 @@ namespace BrowserWheel
                 BrowserInfo hovered = HoveredBrowser;
                 if (hovered != null)
                 {
-                    EventHandler<BrowserInfo> handler = BrowserSelectedByClick;
-                    if (handler != null)
+                    HandleSectorLeftClick(_hoveredIndex, hovered, e.Clicks >= 2);
+                }
+                else
+                {
+                    CancelPendingClick();
+                    if (_stickyMode)
                     {
-                        handler(this, hovered);
+                        EventHandler cancel = CancelledByRightClick;
+                        if (cancel != null)
+                        {
+                            cancel(this, EventArgs.Empty);
+                        }
                     }
                 }
             }
         }
 
+        internal void HandleSectorLeftClick(int sectorIndex, BrowserInfo browser, bool systemReportedDoubleClick)
+        {
+            if (!_isOpen || browser == null || sectorIndex < 0)
+            {
+                return;
+            }
+
+            bool isSecondClickOnSameSector =
+                (_singleClickTimer.Enabled && _pendingClickIndex == sectorIndex) ||
+                systemReportedDoubleClick;
+
+            if (isSecondClickOnSameSector)
+            {
+                CancelPendingClick();
+                EventHandler<BrowserInfo> dblHandler = BrowserDoubleClicked;
+                if (dblHandler != null)
+                {
+                    dblHandler(this, browser);
+                }
+                return;
+            }
+
+            // Defer single-click switch briefly so a follow-up click within DoubleClickTime launches the browser
+            _singleClickTimer.Stop();
+            _pendingClickIndex = sectorIndex;
+            _pendingClickBrowser = browser;
+            _singleClickTimer.Start();
+            RenderAndPresent();
+        }
+
+        private void OnSingleClickTimerTick(object sender, EventArgs e)
+        {
+            _singleClickTimer.Stop();
+            BrowserInfo chosen = _pendingClickBrowser;
+            _pendingClickIndex = -1;
+            _pendingClickBrowser = null;
+
+            if (!_isOpen || chosen == null)
+            {
+                return;
+            }
+
+            EventHandler<BrowserInfo> handler = BrowserSelectedByClick;
+            if (handler != null)
+            {
+                handler(this, chosen);
+            }
+        }
+
+        private void CancelPendingClick()
+        {
+            _singleClickTimer.Stop();
+            _pendingClickIndex = -1;
+            _pendingClickBrowser = null;
+        }
+
         public void ShowAtCursor(List<BrowserInfo> browsers, string activeBrowserId)
+        {
+            ShowAtCursor(browsers, activeBrowserId, null, false);
+        }
+
+        public void ShowAtCursor(List<BrowserInfo> browsers, string activeBrowserId, HotkeyBinding activeBinding, bool stickyMode)
         {
             _browsers = browsers ?? new List<BrowserInfo>();
             RebuildPaddedIconCache();
             _activeBrowserId = activeBrowserId ?? string.Empty;
+            _activeBinding = activeBinding;
+            _stickyMode = stickyMode || (activeBinding != null && !activeBinding.HasAnyModifier);
+            _everHoveredSector = false;
+            CancelPendingClick();
             _hoverAnim = new float[_browsers.Count];
             _hoveredIndex = -1;
             _hasPointerDirection = false;
-            _openProgress = 0.06f;
+            _openProgress = 0.35f;
 
             NativeMethods.POINT cursor;
             NativeMethods.GetCursorPos(out cursor);
@@ -836,10 +941,19 @@ namespace BrowserWheel
                 _dpiScale);
 
             _isOpen = true;
-            NotifyHoverState(false);
+            _openWatch.Restart();
+            _prevLeftDown = NativeMethods.IsKeyPressedAsync(NativeMethods.VK_LBUTTON);
+            _prevRightDown = NativeMethods.IsKeyPressedAsync(NativeMethods.VK_RBUTTON);
+            _prevEscDown = NativeMethods.IsKeyPressedAsync(NativeMethods.VK_ESCAPE);
 
-            // Suppress Windows Alt-menu-bar activation in the foreground window
-            NativeMethods.SendAltMaskKey();
+            NotifyHoverState(false);
+            NotifyStickyState(_stickyMode);
+
+            // Suppress Windows Alt-menu-bar activation in the foreground window (safe now because ShowAtCursor runs via BeginInvoke)
+            if (!_stickyMode && (_activeBinding == null || _activeBinding.Alt))
+            {
+                NativeMethods.SendAltMaskKey();
+            }
 
             EnableHighResTimer(true);
             _frameWatch.Restart();
@@ -859,6 +973,26 @@ namespace BrowserWheel
             _animTimer.Start();
         }
 
+        public bool TryEnterStickyModeIfQuickTap()
+        {
+            if (!_isOpen)
+            {
+                return false;
+            }
+            if (_stickyMode)
+            {
+                return true;
+            }
+            if (!_everHoveredSector && _hoveredIndex < 0 && _openWatch.ElapsedMilliseconds <= QuickTapStickyThresholdMs)
+            {
+                _stickyMode = true;
+                NotifyStickyState(true);
+                RenderAndPresent();
+                return true;
+            }
+            return false;
+        }
+
         public BrowserInfo HideAndTakeSelection()
         {
             BrowserInfo selected = HoveredBrowser;
@@ -873,11 +1007,17 @@ namespace BrowserWheel
                 return;
             }
             _isOpen = false;
+            _stickyMode = false;
+            _everHoveredSector = false;
+            _activeBinding = null;
+            CancelPendingClick();
             _animTimer.Stop();
             _frameWatch.Stop();
+            _openWatch.Stop();
             EnableHighResTimer(false);
             _hoveredIndex = -1;
             NotifyHoverState(false);
+            NotifyStickyState(false);
             NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
             DisposeBlurredBackdrop();
         }
@@ -904,10 +1044,31 @@ namespace BrowserWheel
 
         private void RebuildPaddedIconCache()
         {
+            bool cacheValid = _cachedIconSources != null &&
+                              _cachedIconSources.Length == _browsers.Count &&
+                              _iconSprites.Count == _browsers.Count;
+            if (cacheValid)
+            {
+                for (int i = 0; i < _browsers.Count; i++)
+                {
+                    if (!object.ReferenceEquals(_cachedIconSources[i], _browsers[i].IconBitmap))
+                    {
+                        cacheValid = false;
+                        break;
+                    }
+                }
+            }
+            if (cacheValid)
+            {
+                return;
+            }
+
             DisposePaddedIcons();
+            _cachedIconSources = new Bitmap[_browsers.Count];
             for (int i = 0; i < _browsers.Count; i++)
             {
                 Bitmap src = _browsers[i].IconBitmap;
+                _cachedIconSources[i] = src;
                 if (src == null)
                 {
                     _iconSprites.Add(null);
@@ -920,6 +1081,7 @@ namespace BrowserWheel
         private void DisposePaddedIcons()
         {
             _iconSprites.Clear();
+            _cachedIconSources = new Bitmap[0];
         }
 
         private void DisposeBlurredBackdrop()
@@ -980,19 +1142,73 @@ namespace BrowserWheel
                 return;
             }
 
-            // Failsafe: if Alt key was released outside our hook (e.g., UAC / lock screen), finish cleanly
-            if (!NativeMethods.IsKeyPressedAsync(NativeMethods.VK_MENU))
+            // Esc always dismisses the menu cleanly (even when an elevated window has focus)
+            bool escNow = NativeMethods.IsKeyPressedAsync(NativeMethods.VK_ESCAPE);
+            if (escNow && !_prevEscDown)
             {
-                EventHandler handler = FailsafeReleased;
-                if (handler != null)
+                _prevEscDown = escNow;
+                EventHandler cancel = CancelledByRightClick;
+                if (cancel != null)
                 {
-                    handler(this, EventArgs.Empty);
+                    cancel(this, EventArgs.Empty);
                 }
                 else
                 {
                     HideMenu();
                 }
                 return;
+            }
+            _prevEscDown = escNow;
+
+            if (_stickyMode)
+            {
+                // Dismiss sticky menu when user clicks anywhere outside the radial ring
+                bool leftNow = NativeMethods.IsKeyPressedAsync(NativeMethods.VK_LBUTTON);
+                bool rightNow = NativeMethods.IsKeyPressedAsync(NativeMethods.VK_RBUTTON);
+                bool clickedNow = (leftNow && !_prevLeftDown) || (rightNow && !_prevRightDown);
+                _prevLeftDown = leftNow;
+                _prevRightDown = rightNow;
+
+                if (clickedNow)
+                {
+                    NativeMethods.POINT pt;
+                    if (NativeMethods.GetCursorPos(out pt))
+                    {
+                        double dx = pt.X - _screenCenterX;
+                        double dy = pt.Y - _screenCenterY;
+                        double dist = Math.Sqrt(dx * dx + dy * dy);
+                        if (dist > _outerRadius + 16.0f * _dpiScale)
+                        {
+                            EventHandler cancel = CancelledByRightClick;
+                            if (cancel != null)
+                            {
+                                cancel(this, EventArgs.Empty);
+                            }
+                            else
+                            {
+                                HideMenu();
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            else if (!AreRequiredModifiersHeld(_activeBinding))
+            {
+                // Failsafe: if modifier was released outside our hook (e.g., elevated window / WM_HOTKEY / UAC)
+                if (!TryEnterStickyModeIfQuickTap())
+                {
+                    EventHandler handler = FailsafeReleased;
+                    if (handler != null)
+                    {
+                        handler(this, EventArgs.Empty);
+                    }
+                    else
+                    {
+                        HideMenu();
+                    }
+                    return;
+                }
             }
 
             // True elapsed frame delta in seconds for butter-smooth frame-rate-independent easing
@@ -1072,11 +1288,42 @@ namespace BrowserWheel
             }
 
             int newHover = RadialGeometry.HitTestSector(dx, dy, _innerRadius, _browsers.Count);
+            if (newHover >= 0)
+            {
+                _everHoveredSector = true;
+            }
             if (newHover != _hoveredIndex)
             {
                 _hoveredIndex = newHover;
                 NotifyHoverState(_hoveredIndex >= 0);
             }
+        }
+
+        private static bool AreRequiredModifiersHeld(HotkeyBinding binding)
+        {
+            if (binding == null)
+            {
+                return NativeMethods.IsKeyPressedAsync(NativeMethods.VK_MENU);
+            }
+            if (binding.Alt && !NativeMethods.IsKeyPressedAsync(NativeMethods.VK_MENU))
+            {
+                return false;
+            }
+            if (binding.Ctrl && !NativeMethods.IsKeyPressedAsync(NativeMethods.VK_CONTROL))
+            {
+                return false;
+            }
+            if (binding.Shift && !NativeMethods.IsKeyPressedAsync(NativeMethods.VK_SHIFT))
+            {
+                return false;
+            }
+            if (binding.Win &&
+                !NativeMethods.IsKeyPressedAsync(NativeMethods.VK_LWIN) &&
+                !NativeMethods.IsKeyPressedAsync(NativeMethods.VK_RWIN))
+            {
+                return false;
+            }
+            return true;
         }
 
         private void NotifyHoverState(bool hovering)
@@ -1085,6 +1332,15 @@ namespace BrowserWheel
             if (handler != null)
             {
                 handler(this, hovering);
+            }
+        }
+
+        private void NotifyStickyState(bool sticky)
+        {
+            EventHandler<bool> handler = StickyModeChanged;
+            if (handler != null)
+            {
+                handler(this, sticky);
             }
         }
 
@@ -1423,16 +1679,28 @@ namespace BrowserWheel
             {
                 title = hovered.ShortName;
                 bool alreadyActive = string.Equals(hovered.Id, _activeBrowserId, StringComparison.OrdinalIgnoreCase);
-                subtitle = alreadyActive ? "当前默认" : "松开切换";
-                subtitleColor = alreadyActive
-                    ? Color.FromArgb(245, 5, 150, 105)
-                    : Color.FromArgb(245, 37, 99, 235);
+                bool waitingSecondClick = _singleClickTimer.Enabled && _pendingClickIndex == _hoveredIndex;
+                if (waitingSecondClick)
+                {
+                    subtitle = "再点打开";
+                    subtitleColor = Color.FromArgb(245, 5, 150, 105);
+                }
+                else if (alreadyActive)
+                {
+                    subtitle = "双击打开";
+                    subtitleColor = Color.FromArgb(245, 5, 150, 105);
+                }
+                else
+                {
+                    subtitle = _stickyMode ? "点选·双击开" : "松开·双击开";
+                    subtitleColor = Color.FromArgb(245, 37, 99, 235);
+                }
             }
             else
             {
                 BrowserInfo active = FindActiveBrowser();
                 title = active != null ? active.ShortName : "默认浏览器";
-                subtitle = "移动选择";
+                subtitle = _stickyMode ? "点击选择" : "移动选择";
                 subtitleColor = Color.FromArgb(210, 100, 116, 139);
             }
 
@@ -1557,6 +1825,8 @@ namespace BrowserWheel
         {
             if (disposing)
             {
+                _singleClickTimer.Stop();
+                _singleClickTimer.Dispose();
                 _animTimer.Stop();
                 _animTimer.Dispose();
                 EnableHighResTimer(false);
